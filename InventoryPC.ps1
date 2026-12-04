@@ -38,7 +38,7 @@ use -Output "table" to get the data in a graphical table or -Output "CMD" if you
 # Version 1.30
 
 # Added the function Get-Printers to get all printers installed in your computer and added this function to the final inventory object $systeminfo
-
+# Renew the disk inventory function to get all physical and logical disks in a more friendly way and added this function to the final inventory object $systeminfo
 
 # Version 1.20
 
@@ -289,6 +289,8 @@ function Get-Printers {
 
                           $ErrorActionPreference = "Stop"
 
+                          $PrinterInventory = [PSCustomObject]@{}
+
                           $Printers = Get-Printer | Sort-Object Name
 
                            if (-not $Printers) {
@@ -303,17 +305,71 @@ function Get-Printers {
                         $Driver = $Printer.DriverName
                         $Port   = $Printer.PortName
 
-                       "$Name [Driver=$Driver; Port=$Port]"
+                       Add-Member -InputObject $PrinterInventory -MemberType NoteProperty -Name $Name -Value $Name
+                       Add-Member -InputObject $PrinterInventory -MemberType NoteProperty -Name "$Name Driver" -Value $Driver
+                       Add-member -InputObject $PrinterInventory -MemberType NoteProperty -Name "$Name Port" -Value $Port
+
                                                                         }
 
-                      return ($PrinterList -join " | ")
+                      return $Printerinventory
 
   
 }
 
-                            
 
-            
+function Get-DiskInventory {
+
+    $DiskInventory = [PSCustomObject]@{}
+
+    # Physical disks
+    $PhysicalDisks = Get-PhysicalDisk
+
+    [int]$counter = 0
+
+    foreach ($pd in $PhysicalDisks) {
+
+        $DiskName = "Physical Disk $counter"
+        $DiskStatus = "S.M.A.R.T Status Physical Disk $counter"
+
+        Add-Member -InputObject $DiskInventory -MemberType NoteProperty -Name $DiskName -Value $pd.FriendlyName
+
+        Add-Member -InputObject $DiskInventory -MemberType NoteProperty -Name $DiskStatus -Value $pd.HealthStatus
+
+        $counter++
+    }
+
+    # Logical disks
+    $LogicalDisks = Get-CimInstance Win32_LogicalDisk |
+        Where-Object { $_.DriveType -eq 3 }
+
+    [int]$counter = 0
+
+    foreach ($disk in $LogicalDisks) {
+
+        $DriveName = "Drive$counter"
+        $DiskSpeed = "Write speed MB/S in $($disk.DeviceID)"
+        $TotalSize = "Total_Size_in_GB in Drive $counter"
+        $FreeSpace = "Total_Freespace_GB in Drive $counter"
+
+        $Speed = Get-Diskmeasures -Drive $disk.DeviceID
+
+        $SizeGB = [math]::Round($disk.Size / 1GB, 2)
+        $FreeGB = [math]::Round($disk.FreeSpace / 1GB, 2)
+
+        Add-Member -InputObject $DiskInventory -MemberType NoteProperty -Name $DriveName -Value $disk.DeviceID
+
+        Add-Member -InputObject $DiskInventory -MemberType NoteProperty -Name $DiskSpeed -Value $Speed
+
+        Add-Member -InputObject $DiskInventory -MemberType NoteProperty -Name $TotalSize -Value $SizeGB
+
+        Add-Member -InputObject $DiskInventory -MemberType NoteProperty -Name $FreeSpace -Value $FreeGB
+
+        $counter++
+    }
+
+    return $DiskInventory
+}
+
 
 
 # get different variables to make inventory with some cmd-lets commands
@@ -340,14 +396,25 @@ $systeminfo = [PSCustomObject]@{
   user = $env:USERNAME
   SSID = $Wifi_Values.SSID
   PASSWORD = $Wifi_Values.PASSWORD
-  Printers = Get-Printers
-  
    
   
 }
 
+$DiskInventory = Get-DiskInventory
+
+foreach ($property in $DiskInventory.PSObject.Properties) {
+    Add-Member -InputObject $systeminfo -MemberType NoteProperty -Name $property.Name -Value $property.Value
+}
+
+$Printers = Get-Printers
+
+foreach ($printer in $Printers.PSObject.Properties) {
+    
+    Add-Member -InputObject $systeminfo -MemberType NoteProperty -Name $printer.name -Value $printer.Value
+}
 
 
+<#
                             
 # get the S.M.A.R.T values from physical disks
 
@@ -410,6 +477,7 @@ foreach ($totalfree in $disk.FreeSpace) {
 
                                     }
 
+#>
 
 
 if($output -eq "table") { 
