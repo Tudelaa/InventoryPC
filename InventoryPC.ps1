@@ -35,6 +35,11 @@ use -Output "table" to get the data in a graphical table or -Output "CMD" if you
 
 .VERSION HISTORY
 
+# Version 1.30
+
+# Added the function Get-Printers to get all printers installed in your computer and added this function to the final inventory object $systeminfo
+
+
 # Version 1.20
 
 # Added the function Get-Diskmeasures to get the writte HD results in MB/s
@@ -195,7 +200,8 @@ function Get-WindowsLicense {
 
 
 
-function Get-WiFi_SSID_Password {
+function Get-WiFi_SSID_Password {
+
 
                             <#
                             .SYNOPSIS
@@ -267,8 +273,47 @@ function Get-WiFi_SSID_Password {
 
 
 
+function Get-Printers {
 
+                            <#
+                            .SYNOPSIS
+                            Returns all printers installed in your computer
+                        
+                            .DESCRIPTION
+                            This function runs get-wmiObject to get the Win32_Printer and return all printers installed in your computer
+ 
+                            .PARAMETER NO
+ 
+                            #>
+                             
 
+                          $ErrorActionPreference = "Stop"
+
+                          $Printers = Get-Printer | Sort-Object Name
+
+                           if (-not $Printers) {
+                                                $PrinterList = "No printers installed"
+                                                return $PrinterList
+
+                                                }
+
+                        $PrinterList = foreach ($Printer in $Printers) {
+
+                        $Name   = $Printer.Name
+                        $Driver = $Printer.DriverName
+                        $Port   = $Printer.PortName
+
+                       "$Name [Driver=$Driver; Port=$Port]"
+                                                                        }
+
+                      return ($PrinterList -join " | ")
+
+  
+}
+
+                            
+
+            
 
 
 # get different variables to make inventory with some cmd-lets commands
@@ -295,6 +340,7 @@ $systeminfo = [PSCustomObject]@{
   user = $env:USERNAME
   SSID = $Wifi_Values.SSID
   PASSWORD = $Wifi_Values.PASSWORD
+  Printers = Get-Printers
   
    
   
