@@ -31,6 +31,7 @@ Written: Antonio Tudela
 -Output
 
 use -Output "table" to get the data in a graphical table or -Output "CMD" if you want to see the data directly in yout console
+use -WiFi "yes" to get the WiFi SSID and password or "no" if you want to see the data without the WiFi password
 
 
 .VERSION HISTORY
@@ -38,7 +39,9 @@ use -Output "table" to get the data in a graphical table or -Output "CMD" if you
 # Version 1.30
 
 # Added the function Get-Printers to get all printers installed in your computer and added this function to the final inventory object $systeminfo
-# Renew the disk inventory function to get all physical and logical disks in a more friendly way and added this function to the final inventory object $systeminfo
+# Added Get-diskInventory function to get all physical and logical disks in a more friendly way and added this function to the final inventory object $systeminfo
+# the function get-diskmeasures was full rewrite getting the writte HD results in MB/s with better performance fixing some issues in the code and added some new functions substitute lineal code to do it more "friendly"
+# Added the parameter -WiFi "yes" to get the WiFi SSID and password or "no" if you want to see the inventory withour show this critical information
 
 # Version 1.20
 
@@ -60,54 +63,136 @@ use -Output "table" to get the data in a graphical table or -Output "CMD" if you
 
 Param(
 
-       [String]$Output="table"  # use -Output "table" to get the data in a graphical table or "CMD" if you want to see the data directly in yout console
-       
-       
+       [String]$Output="table",  # use -Output "table" to get the data in a graphical table or "CMD" if you want to see the data directly in yout console
+       [String]$WiFi="no"  # use -WiFi "yes" to get the WiFi SSID and password or "no" if you want to see the data without the WiFi password
      )
 
 
 
-function Get-Diskmeasures { 
+function Get-Diskmeasures {
 
-                          <#
-                            .SYNOPSIS
-                            Returns MB/s from your HD
-                            .DESCRIPTION
-                            This function create a file size 500MB in your computer to measure the time that needs to write in your HD and return this data in MB/S in variable $Measure
-                            .PARAMETER Yes
-                            $Driver = Disk you want to measure
-                            $Path = Where you want to create the temp file with 500MB size
-                            .EXAMPLE
-                            PS> Get-Diskmeasures -Drive c:\ -Path c:\hola
-                            #>
+    <#
+    .SYNOPSIS
+        Measures disk sequential write speed in MB/s.
 
-                           param (
-                           $Drive="c:", 
-                           $Path=$env:TEMP
-                                  )
- 
-                           $size = 524288000
-                           $path3 = $env:TEMP + "\testfile.tmp"
-                           $content = New-Object byte[] $size
-                           (New-Object System.Random).NextBytes($content)
-                           $Get_Time= measure-command { [System.IO.File]::WriteAllBytes($path3, $content)}
-                           $SizeMB = $size/1MB
-                           if ($Get_Time.Seconds -lt 0.5) {
- 
-                                                   Write-Host "Possible attempt to divide by zero... values could be appears with mistakes"
-                                                   $Time = 1
-                                                   $MBS = $sizeMB/$Time
- 
-                                                   } else {
-                           $MBS = $sizeMB/$Get_Time.Seconds
-                                                           }
-                           Remove-Item -Path $path3
-                           $Measure = [String]$MBS + "Mb/s"
-                           return $Measure
-                           
+    .DESCRIPTION
+        Creates a temporary file and measures the time required
+        to write data to disk.
 
- 
-                          }
+        Uses FileStream with 1 MB blocks to reduce memory usage.
+        Flushes the file before stopping the timer.
+
+    .PARAMETER Drive
+        Drive to test. Default is C:
+
+    .PARAMETER Path
+        Directory used for the temporary test file.
+
+    .PARAMETER SizeMB
+        Size of the test file in MB. Default is 500.
+
+    .EXAMPLE
+        Get-Diskmeasures
+
+    .EXAMPLE
+        Get-Diskmeasures -Drive "D:" -SizeMB 1024
+
+    .EXAMPLE
+        Get-Diskmeasures -Drive "C:" -Path "\Temp" -SizeMB 500
+    #>
+
+    [CmdletBinding()]
+    param (
+        [string]$Drive = "C:",
+
+        [string]$Path = "\testdiskvelocity",
+
+        [ValidateRange(1, 10240)]
+        [int]$SizeMB = 500
+    )
+
+    $BufferSize = 1MB
+    $Buffer = New-Object byte[] $BufferSize
+
+    $Random = [System.Random]::new()
+    $Random.NextBytes($Buffer)
+
+    $TestDirectory = Join-Path -Path $Drive -ChildPath $Path.TrimStart('\')
+
+    $TestFile = Join-Path -Path $TestDirectory -ChildPath (
+        "disk_test_{0}.tmp" -f [guid]::NewGuid()
+    )
+
+    $FileStream = $null
+    $Stopwatch = [System.Diagnostics.Stopwatch]::new()
+
+    try {
+
+        # Create directory if it does not exist
+        if (-not (Test-Path -LiteralPath $TestDirectory)) {
+            New-Item -Path $TestDirectory -ItemType Directory -Force -ErrorAction Stop | Out-Null
+        }
+
+        # Open file for sequential writing
+        $FileStream = [System.IO.FileStream]::new(
+            $TestFile,
+            [System.IO.FileMode]::CreateNew,
+            [System.IO.FileAccess]::Write,
+            [System.IO.FileShare]::None,
+            $BufferSize,
+            [System.IO.FileOptions]::SequentialScan
+        )
+
+        # Start measurement
+        $Stopwatch.Start()
+
+        for ($i = 0; $i -lt $SizeMB; $i++) {
+
+            $FileStream.Write(
+                $Buffer,
+                0,
+                $Buffer.Length
+            )
+
+        }
+
+        # Flush data to storage
+        $FileStream.Flush($true)
+
+        # Stop measurement
+        $Stopwatch.Stop()
+
+        $ElapsedSeconds = $Stopwatch.Elapsed.TotalSeconds
+
+        $WriteSpeed = $SizeMB / $ElapsedSeconds
+
+        # Return measurement
+        return $WriteSpeed
+
+    }
+    catch {
+
+        Write-Error "Disk measurement failed: $($_.Exception.Message)"
+
+    }
+    finally {
+
+        if ($null -ne $Stopwatch) {
+            $Stopwatch.Stop()
+        }
+
+        if ($null -ne $FileStream) {
+            $FileStream.Dispose()
+        }
+
+        if (Test-Path -LiteralPath $TestFile) {
+            Remove-Item -LiteralPath $TestFile -Force -ErrorAction SilentlyContinue
+        }
+
+    }
+
+}
+
 
 
 
@@ -319,56 +404,57 @@ function Get-Printers {
 
 function Get-DiskInventory {
 
-    $DiskInventory = [PSCustomObject]@{}
+                             $DiskInventory = [PSCustomObject]@{}
 
-    # Physical disks
-    $PhysicalDisks = Get-PhysicalDisk
+                             # Physical disks
+                             $PhysicalDisks = Get-PhysicalDisk
 
-    [int]$counter = 0
+                             [int]$counter = 0
 
-    foreach ($pd in $PhysicalDisks) {
+                             foreach ($pd in $PhysicalDisks) {
 
-        $DiskName = "Physical Disk $counter"
-        $DiskStatus = "S.M.A.R.T Status Physical Disk $counter"
+                                                                  $DiskName = "Physical Disk $counter"
+                                                                  $DiskStatus = "S.M.A.R.T Status Physical Disk $counter"
 
-        Add-Member -InputObject $DiskInventory -MemberType NoteProperty -Name $DiskName -Value $pd.FriendlyName
+                                                                  Add-Member -InputObject $DiskInventory -MemberType NoteProperty -Name $DiskName -Value $pd.FriendlyName
 
-        Add-Member -InputObject $DiskInventory -MemberType NoteProperty -Name $DiskStatus -Value $pd.HealthStatus
+                                                                 Add-Member -InputObject $DiskInventory -MemberType NoteProperty -Name $DiskStatus -Value $pd.HealthStatus
 
-        $counter++
-    }
+                                                                 $counter++
+                                                               }
 
-    # Logical disks
-    $LogicalDisks = Get-CimInstance Win32_LogicalDisk |
-        Where-Object { $_.DriveType -eq 3 }
+                                                                 # Logical disks
+                                                                $LogicalDisks = Get-CimInstance Win32_LogicalDisk | Where-Object { $_.DriveType -eq 3 }
 
-    [int]$counter = 0
+                                                                 [int]$counter = 0
 
-    foreach ($disk in $LogicalDisks) {
+                                                                 foreach ($disk in $LogicalDisks) {
 
-        $DriveName = "Drive$counter"
-        $DiskSpeed = "Write speed MB/S in $($disk.DeviceID)"
-        $TotalSize = "Total_Size_in_GB in Drive $counter"
-        $FreeSpace = "Total_Freespace_GB in Drive $counter"
+                                                                                                      $DriveName = "Drive$counter"
+                                                                                                      $DiskSpeed = "Write speed MB/S in $($disk.DeviceID)"
+                                                                                                      $TotalSize = "Total_Size_in_GB in Drive $counter"
+                                                                                                      $FreeSpace = "Total_Freespace_GB in Drive $counter"
 
-        $Speed = Get-Diskmeasures -Drive $disk.DeviceID
+                                                                                                      $Speed = Get-Diskmeasures -Drive $disk.DeviceID
 
-        $SizeGB = [math]::Round($disk.Size / 1GB, 2)
-        $FreeGB = [math]::Round($disk.FreeSpace / 1GB, 2)
+                                                                                                     $SizeGB = [math]::Round($disk.Size / 1GB, 2)
+                                                                                                     $FreeGB = [math]::Round($disk.FreeSpace / 1GB, 2)
 
-        Add-Member -InputObject $DiskInventory -MemberType NoteProperty -Name $DriveName -Value $disk.DeviceID
+                                                                                                     Add-Member -InputObject $DiskInventory -MemberType NoteProperty -Name $DriveName -Value $disk.DeviceID
 
-        Add-Member -InputObject $DiskInventory -MemberType NoteProperty -Name $DiskSpeed -Value $Speed
+                                                                                                     Add-Member -InputObject $DiskInventory -MemberType NoteProperty -Name $DiskSpeed -Value $Speed
 
-        Add-Member -InputObject $DiskInventory -MemberType NoteProperty -Name $TotalSize -Value $SizeGB
+                                                                                                     Add-Member -InputObject $DiskInventory -MemberType NoteProperty -Name $TotalSize -Value $SizeGB
 
-        Add-Member -InputObject $DiskInventory -MemberType NoteProperty -Name $FreeSpace -Value $FreeGB
+                                                                                                     Add-Member -InputObject $DiskInventory -MemberType NoteProperty -Name $FreeSpace -Value $FreeGB
 
-        $counter++
-    }
+                                                                                                     $counter++
+   
+                                                                                                     }
 
-    return $DiskInventory
-}
+                                                                 return $DiskInventory
+                                }
+
 
 
 
@@ -394,11 +480,13 @@ $systeminfo = [PSCustomObject]@{
   ipaddress = $net_values.IPv4Address.IPAddress
   WifiHardware = Get-WifiHardware
   user = $env:USERNAME
-  SSID = $Wifi_Values.SSID
-  PASSWORD = $Wifi_Values.PASSWORD
+
+
    
   
 }
+
+
 
 $DiskInventory = Get-DiskInventory
 
@@ -414,85 +502,46 @@ foreach ($printer in $Printers.PSObject.Properties) {
 }
 
 
-<#
-                            
-# get the S.M.A.R.T values from physical disks
-
-$physicaldisk = Get-PhysicalDisk
-[int]$counter = 0
-
-foreach ($pd in $physicaldisk) {
-
-                                $Disk_name = "Physical Disk " + [string]$counter
-                                Add-Member -InputObject $systeminfo -MemberType NoteProperty -Name $Disk_name $pd.FriendlyName                  
-                                $status = "S.M.A.R.T Status Physical Disk" +  [string]$counter
-                                Add-Member -InputObject $systeminfo -MemberType NoteProperty -Name $status $pd.HealthStatus
-
-                                }
-                                                               
-
-
-$disk = Get-WmiObject -Class Win32_LogicalDisk | Where-Object {$_.DriveType -eq 3} | Select-Object DeviceID,FreeSpace,Size
-
-
-[int]$cont = 0
 
 
 
-foreach ($disk2 in $disk.DeviceID) { 
+if($output -eq "table" -and $WiFi -eq "yes") { 
 
-                                   $mbs_in_partition= Get-Diskmeasures -Drive $disk2
-                                   $labeldisk = "Drive" + [string]$cont
-                                   $DiskSpeed = "Write speed MB/S in " + $disk2
-                                   Add-Member -InputObject $systeminfo -MemberType NoteProperty -Name $labeldisk -Value $disk2
-                                   Add-Member -InputObject $systeminfo -MemberType NoteProperty -Name $DiskSpeed -Value $mbs_in_partition
-                                   [int]$cont++
+                                               $SSID = $Wifi_Values.SSID
+                                               $WIFIPASSWORD = $Wifi_Values.PASSWORD
+                                               Add-Member -InputObject $systeminfo -MemberType NoteProperty -Name "SSID" -Value $SSID
+                                               Add-Member -InputObject $systeminfo -MemberType NoteProperty -Name "Password" -Value $WIFIPASSWORD
+                                               $systeminfo | Out-GridView -Title "ComputerInfo"
 
-                                    }
-
-
-[int]$cont = 0
-
-foreach ($totalsize in $disk.Size) { 
-
-                                   
-                                   $size_in_GB = "Total_Size_in_GB in Drive " + [string]$cont 
-                                   [int64]$diskGB = [int64]$totalsize / 1073741824
-                                   Add-Member -InputObject $systeminfo -MemberType NoteProperty -Name $size_in_GB -Value $diskGB
-                                   [int]$cont++
-
-                                    }
+                        } 
 
 
-[int]$cont = 0
-
-foreach ($totalfree in $disk.FreeSpace) { 
-
-                                   
-                                   
-                                   $Free_in_GB = "Total_Freespace_GB in Drive " + [string]$cont
-                                   [int64]$freeGB = [int64]$totalfree /1073741824
-                                   Add-Member -InputObject $systeminfo -MemberType NoteProperty -Name $Free_in_GB -Value $freeGB
-                                   [int]$cont++
-
-                                    }
-
-#>
-
-
-if($output -eq "table") { 
+elseif($Output -eq "table" -and $WiFi -eq "no") { 
 
 
                         $systeminfo | Out-GridView -Title "ComputerInfo"
- 
+
+                        }
+
+elseif($Output -eq "CMD" -and $WiFi -eq "yes") { 
+
+                                               
+                                               $SSID = $Wifi_Values.SSID
+                                               $WIFIPASSWORD = $Wifi_Values.PASSWORD
+                                               Add-Member -InputObject $systeminfo -MemberType NoteProperty -Name "SSID" -Value $SSID
+                                               Add-Member -InputObject $systeminfo -MemberType NoteProperty -Name "Password" -Value $WIFIPASSWORD
+                                              
+                                                $systeminfo               
+
+
                         } 
 
-elseif($Output -eq "CMD") { 
-
+elseif($Output -eq "CMD" -and $WiFi -eq "no") { 
 
                         $systeminfo 
  
-                        } 
+                        }
+
 
 
 
